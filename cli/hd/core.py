@@ -4,12 +4,15 @@ Keys in the bucket (per user since v0.2; older jobs live directly under outputs/
   outputs/<user>/<job_id>.json       status: queued | running | done | error
   outputs/<user>/<job_id>.png        final image
   outputs/<user>/<job_id>.thumb.jpg  preview (newer workers only)
+  usage/<user>/<YYYYMMDD>/<job_id>    one empty marker per image submitted that day (UTC),
+                                     for the daily quota; deleting an image keeps it
 
 Nothing here keeps state between calls, so it works the same in a local
 process and in a Lambda function.
 """
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import random
@@ -28,10 +31,26 @@ LEGACY_PREFIX = "outputs/"
 SAFE_NAME = re.compile(r"[A-Za-z0-9._@+-]{1,128}")
 JOB_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 URL_TTL = 3600
+DAILY_QUOTA = 10  # images per user per UTC day, admin and CLI included
+USAGE_PREFIX = "usage/"
 
 
 class StackError(RuntimeError):
     pass
+
+
+class QuotaExceeded(RuntimeError):
+    def __init__(self, quota: dict, requested: int):
+        self.quota, self.requested = quota, requested
+        left = quota["remaining"]
+        super().__init__(
+            f"Daily limit reached: {quota['used']} of {quota['limit']} images used today, "
+            f"{left} left, {requested} requested. It resets at midnight UTC."
+        )
+
+
+def utc_day(t: float | None = None) -> str:
+    return time.strftime("%Y%m%d", time.gmtime(t))
 
 
 def user_prefix(user: str) -> str:
@@ -143,7 +162,11 @@ class Stack:
 
     # ---- jobs ----------------------------------------------------------
     def submit(self, jobs: list[dict]) -> bool:
-        """Record each job as queued, put it on SQS, and start a worker. True if one was started."""
+        """Record each job as queued, put it on SQS, and start a worker. True if one was started.
+
+        Raises QuotaExceeded (and submits nothing) if the jobs don't fit in today's quota.
+        """
+        self._reserve(jobs)
         for job in jobs:
             self._put_json(f"{user_prefix(job['user'])}{job['job_id']}.json",
                            {"job_id": job["job_id"], "state": "queued", "request": job, "updated_at": time.time()})
@@ -187,14 +210,51 @@ class Stack:
             jobs = [j for j in pool.map(load, page) if j is not None]
         return jobs, (page[-1] if more and page else None)
 
-    def delete(self, user: str, job_id: str, include_legacy: bool = False) -> None:
+    def delete(self, user: str, job_id: str, include_legacy: bool = False, refund: bool = False) -> None:
         """Remove every file of a job, in the user's folder and (for admins) the pre-v0.2 location.
 
         Deleting a queued job cancels it: a v0.2+ worker skips jobs whose record is gone.
+        With refund=True (pass it for a job that never ran) it also stops counting toward the quota.
         """
         prefixes = [user_prefix(user)] + ([LEGACY_PREFIX] if include_legacy else [])
-        self.s3.delete_objects(Bucket=self.bucket, Delete={"Quiet": True, "Objects": [
-            {"Key": f"{p}{job_id}{ext}"} for p in prefixes for ext in (".json", ".png", ".thumb.jpg")]})
+        keys = [f"{p}{job_id}{ext}" for p in prefixes for ext in (".json", ".png", ".thumb.jpg")]
+        if refund:
+            keys.append(self._usage_key(user, job_id))
+        self.s3.delete_objects(Bucket=self.bucket, Delete={"Quiet": True, "Objects": [{"Key": k} for k in keys]})
+
+    # ---- daily quota ---------------------------------------------------
+    def quota(self, user: str, day: str | None = None) -> dict:
+        day = day or utc_day()
+        used = len(self._list_keys(self._usage_day_prefix(user, day)))
+        return {"limit": DAILY_QUOTA, "used": used, "remaining": max(0, DAILY_QUOTA - used),
+                "resets_at": calendar.timegm(time.strptime(day, "%Y%m%d")) + 86400}  # next UTC midnight
+
+    def _usage_day_prefix(self, user: str, day: str) -> str:
+        return f"{USAGE_PREFIX}{user_prefix(user)[len('outputs/'):]}{day}/"
+
+    def _usage_key(self, user: str, job_id: str) -> str:
+        return self._usage_day_prefix(user, job_id[:8]) + job_id  # job ids start with their UTC day
+
+    def _reserve(self, jobs: list[dict]) -> None:
+        """Count the jobs toward their user's quota, or raise QuotaExceeded and count none of them.
+
+        Writes the markers first and counts after, so two requests racing each other can
+        both be refused but never both get through past the limit.
+        """
+        if not jobs:
+            return
+        user = jobs[0]["user"]
+        keys = [self._usage_key(user, j["job_id"]) for j in jobs]
+        for k in keys:
+            self.s3.put_object(Bucket=self.bucket, Key=k, Body=b"")
+        for day in {j["job_id"][:8] for j in jobs}:
+            q = self.quota(user, day)
+            if q["used"] > q["limit"]:
+                self.s3.delete_objects(Bucket=self.bucket,
+                                       Delete={"Quiet": True, "Objects": [{"Key": k} for k in keys]})
+                mine = sum(1 for j in jobs if j["job_id"][:8] == day)
+                used = q["used"] - mine
+                raise QuotaExceeded({**q, "used": used, "remaining": max(0, q["limit"] - used)}, len(jobs))
 
     def image_key(self, status: dict, thumb: bool = False) -> str:
         ext = ".thumb.jpg" if thumb and status.get("thumb") else ".png"
@@ -224,10 +284,13 @@ class Stack:
                            ContentType="application/json")
 
     def _list_json(self, prefix: str, delimiter: str | None = None) -> list[str]:
+        return [k for k in self._list_keys(prefix, delimiter) if k.endswith(".json")]
+
+    def _list_keys(self, prefix: str, delimiter: str | None = None) -> list[str]:
         kwargs = {"Bucket": self.bucket, "Prefix": prefix}
         if delimiter:
             kwargs["Delimiter"] = delimiter
         keys = []
         for page in self.s3.get_paginator("list_objects_v2").paginate(**kwargs):
-            keys += [o["Key"] for o in page.get("Contents", []) if o["Key"].endswith(".json")]
+            keys += [o["Key"] for o in page.get("Contents", [])]
         return keys

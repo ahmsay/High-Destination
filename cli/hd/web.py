@@ -109,9 +109,16 @@ def create_app(stack: core.Stack, auth_mode: str = "none", client_id: Optional[s
             raise HTTPException(422, str(e).replace("--", "")) from e
         jobs = core.build_jobs(user=user.name, prompt=body.prompt, width=width, height=height, count=body.count,
                                seed=body.seed, steps=body.steps, guidance=body.guidance)
-        started = stack.submit(jobs)
-        return {"worker_started": started,
+        try:
+            started = stack.submit(jobs)
+        except core.QuotaExceeded as e:
+            raise HTTPException(429, str(e)) from e
+        return {"worker_started": started, "quota": stack.quota(user.name),
                 "jobs": [job_view(stack, {"job_id": j["job_id"], "state": "queued", "request": j}) for j in jobs]}
+
+    @app.get("/api/quota")
+    def quota(user: User = Depends(current_user)):
+        return stack.quota(user.name)
 
     @app.get("/api/jobs")
     def list_jobs(user: User = Depends(current_user), limit: int = Query(30, ge=1, le=100),
@@ -130,7 +137,8 @@ def create_app(stack: core.Stack, auth_mode: str = "none", client_id: Optional[s
         st = find(user, job_id)
         if st.get("state") == "running":
             raise HTTPException(409, "the job is being generated right now; try again when it finishes")
-        stack.delete(user.name, job_id, include_legacy=user.is_admin)  # on a queued job this cancels it
+        # On a queued job this cancels it, and the image no longer counts toward today's quota.
+        stack.delete(user.name, job_id, include_legacy=user.is_admin, refund=st.get("state") == "queued")
 
     @app.get("/api/worker")
     def worker(_: User = Depends(admin)):

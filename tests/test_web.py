@@ -159,6 +159,43 @@ def test_cancel_queued_but_not_running(client, stack):
     assert client.delete(f"/api/jobs/{job_id}").status_code == 409
 
 
+def test_daily_quota_applies_to_the_admin_too(client, stack):
+    assert client.get("/api/quota").json()["remaining"] == core.DAILY_QUOTA == 10
+    r = client.post("/api/jobs", json={"prompt": "a", "count": 8})
+    assert r.status_code == 201 and r.json()["quota"]["remaining"] == 2
+    r = client.post("/api/jobs", json={"prompt": "b", "count": 3})  # 11 > 10: refused whole
+    assert r.status_code == 429 and "2 left" in r.json()["detail"]
+    assert client.get("/api/quota").json()["used"] == 8  # the refused request left nothing behind
+    assert len(client.get("/api/jobs").json()["jobs"]) == 8
+    assert client.post("/api/jobs", json={"prompt": "c", "count": 2}).status_code == 201
+    assert client.post("/api/jobs", json={"prompt": "d"}).status_code == 429
+    assert len(stack.sqs.receive_message(QueueUrl=stack.queue_url, MaxNumberOfMessages=10)["Messages"]) == 10
+
+
+def test_quota_survives_deleting_images_but_cancelling_gives_it_back(client, stack):
+    done, queued = [j["job_id"] for j in client.post("/api/jobs", json={"prompt": "x", "count": 2}).json()["jobs"]]
+    finish(stack, done)
+    client.delete(f"/api/jobs/{done}")  # generated: still counts
+    assert client.get("/api/quota").json()["used"] == 2
+    client.delete(f"/api/jobs/{queued}")  # never ran: refunded
+    assert client.get("/api/quota").json()["used"] == 1
+
+
+def test_quota_is_per_user_and_per_utc_day(stack, monkeypatch):
+    for _ in range(10):
+        stack.submit(core.build_jobs(user="local", prompt="x", width=64, height=64))
+    with pytest.raises(core.QuotaExceeded):
+        stack.submit(core.build_jobs(user="local", prompt="x", width=64, height=64))
+    stack.submit(core.build_jobs(user="guest", prompt="x", width=64, height=64))  # someone else's quota
+    q = stack.quota("local")
+    assert q["remaining"] == 0 and q["resets_at"] % 86400 == 0 and q["resets_at"] > core.time.time()
+    tomorrow = core.time.time() + 86400
+    monkeypatch.setattr(core, "new_job_id", lambda: core.time.strftime("%Y%m%d-%H%M%S-", core.time.gmtime(
+        tomorrow)) + core.uuid.uuid4().hex[:6])
+    stack.submit(core.build_jobs(user="local", prompt="x", width=64, height=64))
+    assert stack.quota("local", core.utc_day(tomorrow))["used"] == 1
+
+
 def test_deleting_old_worker_result_does_not_leave_a_ghost(client, stack):
     """Regression: an old worker wrote outputs/<id>.*, delete removed only those, and the
     API's own outputs/local/<id>.json "queued" record came back as a job stuck in the queue."""

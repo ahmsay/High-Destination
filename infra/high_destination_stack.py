@@ -79,6 +79,7 @@ class HighDestinationStack(cdk.Stack):
             removal_policy=cdk.RemovalPolicy.RETAIN,  # keeps your wallpapers if the stack is deleted
             lifecycle_rules=[
                 s3.LifecycleRule(prefix="logs/", expiration=cdk.Duration.days(14)),
+                s3.LifecycleRule(prefix="usage/", expiration=cdk.Duration.days(3)),  # quota markers
                 s3.LifecycleRule(abort_incomplete_multipart_upload_after=cdk.Duration.days(1)),
             ],
         )
