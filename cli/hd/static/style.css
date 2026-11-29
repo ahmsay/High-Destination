@@ -141,6 +141,8 @@ kbd { font: 11px system-ui; opacity: .7; border: 1px solid currentColor; border-
 .ghost.small { padding: 3px 9px; font-size: 13px; }
 .ghost.danger { color: var(--danger); }
 .error { color: var(--danger); margin: 0; font-size: 13.5px; }
+.quota { margin: 0; font-size: 13px; }
+.quota:empty { display: none; }
 
 /* ---- gallery: justified rows that keep each image's real shape ---- */
 .gallery-head { display: flex; align-items: baseline; gap: 10px; margin: 2px 0 12px; }

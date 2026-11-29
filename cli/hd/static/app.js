@@ -18,6 +18,7 @@ const state = {
   cards: new Map(), // job_id -> element
   next: null,
   worker: null,
+  quota: null,
   lbIndex: -1,
 };
 
@@ -185,6 +186,26 @@ function fillFrom(job, { withSeed = true } = {}) {
   saveForm();
 }
 
+// ---------- daily quota ----------
+function renderQuota() {
+  const q = state.quota;
+  if (!q) return;
+  const resets = new Date(q.resets_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  $("quota").textContent = q.remaining
+    ? `${q.remaining} of ${q.limit} images left today`
+    : `Daily limit of ${q.limit} images reached. It resets at ${resets}.`;
+  $("submit").disabled = !q.remaining;
+}
+
+async function loadQuota() {
+  try {
+    state.quota = await api("/quota");
+    renderQuota();
+  } catch {
+    /* not worth an error; the server still enforces the limit */
+  }
+}
+
 // ---------- generate ----------
 async function generate(e) {
   e?.preventDefault();
@@ -194,6 +215,9 @@ async function generate(e) {
   const prompt = $("prompt").value.trim();
   if (!prompt) return showError("Write a prompt first.");
   if (!size) return showError("The size is not valid.");
+  if (state.quota && state.count > state.quota.remaining) {
+    return showError(`Only ${state.quota.remaining} image${state.quota.remaining === 1 ? "" : "s"} left today.`);
+  }
   const body = {
     prompt, ...size.req, count: state.count,
     steps: +$("steps").value, guidance: +$("guidance").value,
@@ -203,6 +227,7 @@ async function generate(e) {
   btn.disabled = true;
   try {
     const res = await api("/jobs", { method: "POST", body: JSON.stringify(body) });
+    state.quota = res.quota;
     for (const j of res.jobs.slice().reverse()) addJob(j, true);
     renderGallery();
     toast(res.worker_started ? "Queued. Starting a GPU worker — this takes a few minutes."
@@ -210,8 +235,10 @@ async function generate(e) {
     pollSoon();
   } catch (ex) {
     showError(ex.message);
+    loadQuota(); // e.g. refused by the daily limit: show the real numbers
   } finally {
     btn.disabled = false;
+    renderQuota();
   }
   function showError(msg) {
     err.textContent = msg;
@@ -337,6 +364,7 @@ async function deleteJob(id, question = "Delete this image from S3? This cannot 
     state.cards.get(id)?.remove();
     state.cards.delete(id);
     renderGallery();
+    loadQuota(); // cancelling a queued image gives it back
     return true;
   } catch (ex) {
     toast("Delete failed: " + ex.message);
@@ -446,6 +474,7 @@ async function poll() {
     if (state.me?.is_admin) {
       tasks.push(api("/worker").then((w) => { state.worker = w; renderWorker(); }).catch(() => {}));
     }
+    if (state.quota && Date.now() / 1000 >= state.quota.resets_at) tasks.push(loadQuota()); // new UTC day
     await Promise.all(tasks);
     renderGallery();
   } finally {
@@ -591,7 +620,7 @@ async function init() {
   restoreForm();
   renderShape();
   $("worker").hidden = !state.me.is_admin;
-  await loadHistory();
+  await Promise.all([loadHistory(), loadQuota()]);
   poll();
 }
 

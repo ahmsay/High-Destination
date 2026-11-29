@@ -5,6 +5,8 @@
   hd gen "desert dunes" --size 3440x1440 --seed 42
   hd serve                      # web UI on http://127.0.0.1:8000
   hd status | hd fetch <job_id> | hd stop | hd logs | hd presets
+
+Everyone, the CLI included, can submit at most 10 images per UTC day.
 """
 from __future__ import annotations
 
@@ -79,7 +81,10 @@ def cmd_gen(args, stack: core.Stack) -> int:
         sys.exit(str(e))
     jobs = core.build_jobs(user=USER, prompt=args.prompt, width=width, height=height, count=args.count,
                            seed=args.seed, steps=args.steps, guidance=args.guidance)
-    started = stack.submit(jobs)
+    try:
+        started = stack.submit(jobs)
+    except core.QuotaExceeded as e:
+        sys.exit(str(e))
     for job in jobs:
         print(f"queued {job['job_id']}  {width}x{height}  seed {job['seed']}")
     if started:
@@ -107,6 +112,8 @@ def cmd_status(args, stack: core.Stack) -> int:
     q = stack.queue()
     print(f"queue: {q['waiting']} waiting, {q['in_progress']} in progress")
     print(f"asg:   desired {stack.worker()['desired']}, {worker_state(stack)}")
+    q = stack.quota(USER)
+    print(f"quota: {q['used']} of {q['limit']} images used today, {q['remaining']} left (resets at midnight UTC)")
     return 0
 
 
@@ -175,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("job_id")
     f.add_argument("--out", "-o", type=Path, default=DEFAULT_OUT)
 
-    sub.add_parser("status", help="queue and worker state")
+    sub.add_parser("status", help="queue, worker state and today's quota")
     s = sub.add_parser("stop", help="terminate the worker now")
     s.add_argument("--purge", action="store_true", help="also drop queued jobs")
     lg = sub.add_parser("logs", help="show the latest worker log")

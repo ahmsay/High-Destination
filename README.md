@@ -33,6 +33,16 @@ hd gen "minimal desert dunes" --size 3440x1440 --seed 42
 hd presets | hd status | hd stop | hd logs | hd fetch <job_id>
 ```
 
+### Daily quota
+
+Every user can submit **10 images per day** (UTC), the admin included. The
+admin's quota is shared between the web UI and the CLI, since both use
+`outputs/local/`. A request that doesn't fit is refused as a whole (HTTP 429,
+or an error from `hd gen`). `hd status` and the web UI show what's left.
+Deleting a finished image doesn't give it back; cancelling a queued one does.
+The counter is one empty S3 object per image under `usage/<user>/<day>/`
+(expired after 3 days); the limit is `DAILY_QUOTA` in `cli/hd/core.py`.
+
 ### Web UI (local)
 
 ```bash
@@ -190,8 +200,7 @@ Models are listed in `worker/models.txt`. If a URL is gated on Hugging Face,
 store a token: `aws ssm put-parameter --name /high-destination/hf-token --type SecureString --value hf_...`
 
 Not built yet: outpainting for ratios beyond 2.5:1 (currently cropped),
-LLM prompt expansion, LoRAs, a baked AMI for faster cold starts, per-user
-limits for users other than you.
+LLM prompt expansion, LoRAs, a baked AMI for faster cold starts.
 
 ---
 

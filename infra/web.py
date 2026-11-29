@@ -150,6 +150,7 @@ class WebApp(Construct):
         )
         bucket.grant_read_write(fn, "outputs/*")
         bucket.grant_read(fn, "logs/*")
+        bucket.grant_read_write(fn, "usage/*")  # daily quota markers
         queue.grant_send_messages(fn)
         fn.add_to_role_policy(iam.PolicyStatement(actions=["sqs:PurgeQueue"], resources=[queue.queue_arn]))
         fn.add_to_role_policy(iam.PolicyStatement(actions=["autoscaling:DescribeAutoScalingGroups"], resources=["*"]))
