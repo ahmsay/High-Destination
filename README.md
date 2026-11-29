@@ -38,7 +38,8 @@ hd presets | hd status | hd stop | hd logs | hd fetch <job_id>
 Every user can submit **10 images per day** (UTC), the admin included. The
 admin's quota is shared between the web UI and the CLI, since both use
 `outputs/local/`. A request that doesn't fit is refused as a whole (HTTP 429,
-or an error from `hd gen`). `hd status` and the web UI show what's left.
+or an error from `hd gen`; the web UI shows the message under Generate).
+Check what's left with `hd status` or `GET /api/quota`.
 Deleting a finished image doesn't give it back; cancelling a queued one does.
 The counter is one empty S3 object per image under `usage/<user>/<day>/`
 (expired after 3 days); the limit is `DAILY_QUOTA` in `cli/hd/core.py`.
